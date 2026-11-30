@@ -5,6 +5,7 @@
 # Developer :  Devraj Gupta
 # Version 1.0 Sep 2026
 # Version 1.1 Nov 2026 : billing config + onboarding, AI assistant chat
+# Version 1.2 Dec 2026 : Google sign-in (members) and guest mode
 #
 # In terminal do : streamlit run agentTmobileBillApp.py
 # CTRL-C to stop the app in terminal (mac os)
@@ -19,6 +20,8 @@
 #   .toml in the sidebar, or the onboarding editor shown for a new bill.
 #   AI assistant chat ('Ask AI' popover) uses Groq with the same GROQ_API_KEY;
 #   optional GROQ_CHAT_MODEL secret picks the chat model.
+#   Login: [auth] + [auth.google] in secrets.toml (st.login). auth_allowed_emails lists
+#   the members; anyone else is a guest (extraction + split only, no email/history).
 ########################################################################
 import io
 import os
@@ -28,6 +31,10 @@ import streamlit as st
 
 from webreadBillpdf import deriveActualAmt, validateAndSend
 from tmobile_bill_agent import bill_store
+from tmobile_bill_agent.auth import GUEST
+from tmobile_bill_agent.auth_ui import (
+    account_sidebar, count_guest_run, guest_limit, guest_runs_left, require_login,
+    welcome_header)
 from tmobile_bill_agent.bill_chat import build_bill_context
 from tmobile_bill_agent.bill_config import find_unmapped
 from tmobile_bill_agent.chat_ui import chat_popover
@@ -37,20 +44,23 @@ from tmobile_bill_agent.extraction_agent import (
     run_bill_agent, read_pdf_text, validate_table, to_derive_frame, balance_cents)
 
 APP_AUTHOR = "Devraj Gupta"
-APP_VERSION = "1.1"
-APP_RELEASE = "Nov 2026"
+APP_VERSION = "1.2"
+APP_RELEASE = "Dec 2026"
+GUEST_PROVIDER = "Groq (free tier)"   # guests use the app's Groq key, server side
 AMOUNT_COLS = ["Plans", "Equipment", "Services", "One-time", "Total"]
 CHAT_PARTS = "ai_chat_parts"   # bill data saved for the AI assistant (see chat_header)
 CHAT_PDF = "ai_chat_pdf"       # (file_key, page texts) of the uploaded statement PDF
 
 
-def chat_header():
+def chat_header(show_chat=True):
     """Title plus the 'Ask AI' popover. The popover is drawn at the top of the page, so
     it uses the bill data saved by the previous run (each chat message is its own rerun,
     so that data is current). Drawing it at the top also keeps it available when a
-    later step calls st.stop()."""
+    later step calls st.stop(). Guests get the title only (the chat sees history)."""
     title_col, chat_col = st.columns([3, 1], vertical_alignment="bottom")
     title_col.title("🤖 Agent T-Mobile Bill Analyzer")
+    if not show_chat:
+        return
     context = build_bill_context(**st.session_state.get(CHAT_PARTS, {}),
                                  history=bill_store.list_totals())
     pdf = st.session_state.get(CHAT_PDF)
@@ -72,9 +82,24 @@ def default_api_key(env_name):
     return os.environ.get(env_name, "")
 
 
-def llm_sidebar():
+def llm_sidebar(is_guest=False):
     with st.sidebar:
         st.title("LLM settings")
+        if is_guest:
+            # Locked to Groq, and the app's key is never put in a widget: widget values
+            # are sent to the browser, so a guest could read it.
+            provider = GUEST_PROVIDER
+            cfg = PROVIDERS[provider]
+            st.caption(f"Provider: **{provider}** (guest mode)")
+            model = cfg["default_model"]
+            own_key = st.text_input(f"Your own API key ({cfg['key_env']}, optional)",
+                                    type="password",
+                                    help="Leave empty to use the app's key.")
+            api_key = own_key or default_api_key(cfg["key_env"])
+            max_attempts = st.slider("Max agent attempts", 1, 5, 3)
+            st.divider()
+            return provider, model, api_key, max_attempts
+
         provider = st.selectbox("Provider", list(PROVIDERS), index=0)
         cfg = PROVIDERS[provider]
         st.caption(cfg["help"])
@@ -231,17 +256,22 @@ def history_page():
 
 if __name__ == "__main__":
     st.set_page_config(page_title="Agent T-Mobile Bill Analyzer", layout="wide")
-    chat_header()
+    role = require_login()   # login page + st.stop() until signed in or guest
+    is_guest = role == GUEST
+    chat_header(show_chat=not is_guest)
+    welcome_header(role)
     # At the top of the sidebar so it shows even when a later step calls st.stop().
     st.sidebar.caption(f"👤 Author: **{APP_AUTHOR}**  \n"
                        f"🏷️ Version **{APP_VERSION}** · {APP_RELEASE}")
-    page = st.sidebar.radio("View", ["Analyze new bill", "Bill history"])
-    if page == "Bill history":
-        history_page()
-        st.stop()
+    account_sidebar(role)
+    if not is_guest:
+        page = st.sidebar.radio("View", ["Analyze new bill", "Bill history"])
+        if page == "Bill history":
+            history_page()
+            st.stop()
     st.session_state[CHAT_PARTS] = {}   # rebuilt below from what this run shows
-    billing_config = billing_config_sidebar()
-    provider, model, api_key, max_attempts = llm_sidebar()
+    billing_config = billing_config_sidebar(use_secrets=not is_guest)
+    provider, model, api_key, max_attempts = llm_sidebar(is_guest)
 
     st.write("Upload the T-mobile bill file; an LLM agent extracts the per line charges.")
     uploaded_file = st.file_uploader("Choose a PDF file", type=["pdf"])
@@ -263,8 +293,14 @@ if __name__ == "__main__":
         st.session_state.pop("extraction", None)
         extraction = None
 
+    runs_left = guest_runs_left() if is_guest else None
+    if is_guest:
+        st.caption(f"Guest mode: {runs_left} of {guest_limit()} extraction runs left "
+                   "in this session.")
     if st.button("Run extraction agent" if not extraction else "Re-run extraction agent",
-                 type="primary"):
+                 type="primary", disabled=is_guest and runs_left == 0):
+        if is_guest:
+            count_guest_run()
         result = run_agent(uploaded_file.getvalue(), provider, model, api_key, max_attempts)
         if result is not None and result.df is not None:
             extraction = {"file_key": file_key, "df": result.df,
@@ -343,6 +379,14 @@ if __name__ == "__main__":
         st.success("Per person total matches the bill exactly.")
     else:
         st.info(f"Difference vs bill: {diff:+.2f}. Use 'Auto-balance cents' or edit 'Final amount'.")
+
+    if is_guest:
+        st.subheader("4. Download CSV")
+        st.download_button("Download CSV", finalDF.to_csv(index=False), "data.csv",
+                           mime="text/csv")
+        st.info("Email and bill history are for members: sign in with an allowed "
+                "Google account to use them.")
+        st.stop()
 
     # ---- 4. CSV download and email (validateAndSend from webreadBillpdf.py)
     st.subheader("4. Save CSV / send email")
