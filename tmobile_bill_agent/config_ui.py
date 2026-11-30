@@ -22,8 +22,9 @@ def _from_secrets():
     return None
 
 
-def billing_config_sidebar() -> BillingConfig | None:
-    """Load the billing config. Precedence: built in this session > uploaded > secrets."""
+def billing_config_sidebar(use_secrets: bool = True) -> BillingConfig | None:
+    """Load the billing config. Precedence: built in this session > uploaded > secrets.
+    use_secrets=False (guests) never reads [billing] from secrets.toml."""
     with st.sidebar:
         st.title("Billing config")
         uploaded = st.file_uploader(
@@ -45,7 +46,7 @@ def billing_config_sidebar() -> BillingConfig | None:
             except ConfigError as exc:
                 st.error("Uploaded config has problems:\n- " + "\n- ".join(exc.problems))
                 config = None
-        elif (raw := _from_secrets()) is not None:
+        elif use_secrets and (raw := _from_secrets()) is not None:
             try:
                 config = parse_config(raw)
                 st.caption("Using config from secrets.toml.")
@@ -54,7 +55,7 @@ def billing_config_sidebar() -> BillingConfig | None:
                          + "\n- ".join(exc.problems))
                 config = None
         else:
-            st.caption("No billing config yet. Upload a bill to set one up.")
+            st.caption("No billing config yet. Upload one, or upload a bill to set one up.")
             config = None
         st.divider()
     return config

@@ -26,10 +26,12 @@ agentTmobileBillApp/
 │   ├── extraction_agent.py           # Agent loop: read PDF -> LLM extract -> validate -> retry
 │   ├── bill_config.py                # Billing config: parse/validate/serialize (no Streamlit)
 │   ├── config_ui.py                  # Billing config sidebar upload (TOML/YAML) + onboarding editor
+│   ├── auth.py                       # Login roles: member / guest, allowlist (no Streamlit)
+│   ├── auth_ui.py                    # Login page (Google / guest), welcome line, log out
 │   ├── bill_chat.py                  # AI assistant: bill context, prompt, Groq streaming (no Streamlit)
 │   └── chat_ui.py                    # "Ask AI about this bill" popover chat
 ├── webreadBillpdf.py                 # Original app; per-line math, CSV and email
-├── tests/                            # Unit tests: config, per-person split, chat context
+├── tests/                            # Unit tests: config, per-person split, chat context, login roles
 ├── requirements.txt                  # Python dependencies (installed by Streamlit Cloud)
 ├── .streamlit/
 │   └── secrets.toml.example          # Template for secrets.toml (API keys + billing config)
@@ -197,6 +199,50 @@ Click **💬 Ask AI about this bill** (top right, on every page) to chat about t
   answers marked as such. Double-check any numbers before acting on them.
 - The chat history stays in the browser session; **Clear chat** resets it. Only the last
   12 messages are sent with each question.
+
+---
+
+## Login (Google) and guest mode
+
+The app opens on a login page with two choices:
+
+| Role | Who | Can do |
+|---|---|---|
+| **Member** | Signed in with Google and the email is in `auth_allowed_emails` (or, if that list is empty, in the `[billing]` member emails in secrets) | Everything |
+| **Guest** | Clicked **Continue as guest**, or signed in with a Google account that isn't on the list | Run the extraction agent (`guest_max_extractions` times per session, default 3), split the bill with their **own** uploaded or onboarded billing config, download the CSV |
+
+Guests never see the `[billing]` config from secrets, the bill history, the email step or the
+AI chat. They use Groq with the app's key on the server; the key is never put in a sidebar
+field (guests can paste their own key instead). The welcome line shows the Google name.
+
+**One-time Google setup** (Google Cloud Console):
+
+1. Create a project. In **Google Auth Platform → Get started**, fill in the app name and
+   support email, choose **External**, and create.
+2. **Data Access → Add or remove scopes:** `openid`, `userinfo.email`, `userinfo.profile`.
+3. **Audience:** click **Publish app** so any Google account can sign in (guests). While the
+   app is in *Testing*, only the listed test users can.
+4. **Clients → Create client → Web application**, with redirect URIs
+   `http://localhost:8501/oauth2callback` and `https://<your-app>.streamlit.app/oauth2callback`.
+   Copy the client ID and secret right away (the secret is shown once).
+5. Add to `secrets.toml` (top-level keys must come **before** any `[table]`):
+
+```toml
+auth_allowed_emails = ["you@example.com"]
+guest_max_extractions = 3
+
+[auth]
+redirect_uri  = "http://localhost:8501/oauth2callback"   # streamlit.app URL on Cloud
+cookie_secret = "..."   # python3 -c "import secrets; print(secrets.token_hex(32))"
+
+[auth.google]
+client_id     = "<full Client ID from the console>"
+client_secret = "..."
+server_metadata_url = "https://accounts.google.com/.well-known/openid-configuration"
+```
+
+Without `[auth]` the login page offers guest mode only. `redirect_uri_mismatch` means the
+URI in secrets doesn't exactly match one in the console (http vs https, port, trailing slash).
 
 ---
 
