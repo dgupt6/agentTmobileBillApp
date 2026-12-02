@@ -171,11 +171,18 @@ def send_email(subject, body, recipients):
 
     with st.sidebar:
         st.title("Provide email and app password:")
-        from_email = st.text_input("Your personal email")
-        emailAppPwd = st.text_input("Your app password",type="password")
+        from_email = st.text_input("Your personal email").strip()
+        # Google shows app passwords as "abcd efgh ijkl mnop"; copies can carry
+        # (non-breaking) spaces, which Gmail rejects.
+        emailAppPwd = "".join(st.text_input("Your app password", type="password").split())
 
     if not emailAppPwd or not from_email:
         st.stop()
+
+    # An explicit button: without it every rerun of the page (any click or edit)
+    # would log in to Gmail and send the email again.
+    if not st.button(f"Send email to {len(recipients)} recipient(s)", type="primary"):
+        return False
 
     msg = EmailMessage()
     msg['Subject'] = subject
@@ -183,9 +190,25 @@ def send_email(subject, body, recipients):
     msg['To'] = recipients
     msg.set_content(body)
 
-    with smtplib.SMTP_SSL('smtp.gmail.com', 465) as smtp:
-        smtp.login(from_email, emailAppPwd)
-        smtp.send_message(msg)
+    try:
+        with smtplib.SMTP_SSL('smtp.gmail.com', 465, timeout=30) as smtp:
+            smtp.login(from_email, emailAppPwd)
+            smtp.send_message(msg)
+    except smtplib.SMTPAuthenticationError:
+        st.error("Gmail rejected the email address or app password. Use a 16-letter "
+                 "app password (myaccount.google.com/apppasswords), not your Gmail "
+                 "password; app passwords need 2-Step Verification turned on.")
+        return False
+    except smtplib.SMTPServerDisconnected:
+        st.error("Gmail closed the connection while signing in. Check the app password, "
+                 "then look for a 'blocked sign-in' alert at "
+                 "myaccount.google.com/notifications (Gmail often blocks the first sign-in "
+                 "from a cloud server). Allow it and try again in a minute.")
+        return False
+    except (smtplib.SMTPException, OSError) as exc:
+        st.error(f"Email not sent: {type(exc).__name__}: {exc}")
+        return False
+    return True
 
 # Validate whether amount is in exceptable limit
 def validateAndSend(billamtDF, totalBill, TotalfromPersons, config):
@@ -218,8 +241,8 @@ def validateAndSend(billamtDF, totalBill, TotalfromPersons, config):
         # Placeholder for email-sending logic
         billamt_str = billamtDF.to_string(index=False).strip()
         subject, body = getemailcontent(billamt_str, config)
-        send_email(subject, body, config.recipients)
-        st.write("Email has been sent!")
+        if send_email(subject, body, config.recipients):
+            st.success("Email has been sent!")
     elif sendemailvar.upper() == 'N':
         st.write("Need further review..")
 
