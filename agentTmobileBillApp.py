@@ -242,15 +242,17 @@ def history_page():
 
     st.divider()
     st.markdown("**Backup / restore**")
-    st.caption("Streamlit Cloud storage is not permanent: the database can be reset when the app "
-               "restarts or redeploys. Download a backup regularly and restore it here if needed.")
-    if os.path.exists(bill_store.DB_PATH):
-        with open(bill_store.DB_PATH, "rb") as file:
-            st.download_button("Download history backup (.db)", file.read(), "bill_history.db")
-    restore = st.file_uploader("Restore from backup (.db) -- replaces current history", type=["db"])
+    if bill_store.is_remote():
+        st.caption("History is stored in Turso and survives app restarts. A backup is optional.")
+    else:
+        st.caption("History is in a local SQLite file. Streamlit Cloud storage is not permanent, so set "
+                   "TURSO_DATABASE_URL / TURSO_AUTH_TOKEN in secrets, or download a backup regularly.")
+    st.download_button("Download history backup (.db)", bill_store.export_sqlite(), "bill_history.db")
+    restore = st.file_uploader("Restore from backup (.db) -- months in the file replace saved ones",
+                               type=["db"])
     if restore and st.button("Restore backup"):
-        with open(bill_store.DB_PATH, "wb") as file:
-            file.write(restore.getvalue())
+        count = bill_store.import_sqlite(restore.getvalue())
+        st.success(f"Restored {count} month(s).")
         st.rerun()
 
 
