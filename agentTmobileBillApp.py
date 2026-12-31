@@ -30,7 +30,7 @@ import pandas as pd
 import streamlit as st
 
 from webreadBillpdf import deriveActualAmt, validateAndSend
-from tmobile_bill_agent import bill_store
+from tmobile_bill_agent import bill_store, pii
 from tmobile_bill_agent.auth import GUEST
 from tmobile_bill_agent.auth_ui import (
     account_sidebar, count_guest_run, guest_limit, guest_runs_left, require_login,
@@ -210,8 +210,12 @@ def month_picker(key):
     return f"{year}-{month:02d}"
 
 
-def history_page():
+def history_page(billing_config):
     st.subheader("📅 Historical T-Mobile bills")
+    if not pii.enabled():
+        st.warning(f"{pii.KEY_NAME} is not set: phone numbers and names are saved in plain text. "
+                   "Add it to secrets, then run `python -m tmobile_bill_agent.bill_store tokenize`.")
+    names = pii.display_names(billing_config)   # tokens in the DB -> labels from the config
     totals = bill_store.list_totals()
     if totals.empty:
         st.info("No bills saved yet. Analyze a bill and use 'Save to history' in section 5.")
@@ -221,9 +225,17 @@ def history_page():
                      column_config={"Total": st.column_config.NumberColumn(format="$%.2f")})
 
         month = st.selectbox("View per line details for", totals["Month"][::-1])
-        st.dataframe(bill_store.load_lines(month), hide_index=True, use_container_width=True,
-                     column_config={c: st.column_config.NumberColumn(format="$%.2f")
-                                    for c in AMOUNT_COLS + ["Individual amount"]})
+        money = {c: st.column_config.NumberColumn(format="$%.2f")
+                 for c in AMOUNT_COLS + ["Individual amount"]}
+        lines = bill_store.load_lines(month)
+        lines["Phone Number"] = [pii.show(p, names, l4)
+                                 for p, l4 in zip(lines["Phone Number"], lines.pop("Last 4"))]
+        st.dataframe(lines, hide_index=True, use_container_width=True, column_config=money)
+        people = bill_store.load_people(month)
+        if not people.empty:
+            people["Person"] = [pii.show(p, names) for p in people["Person"]]
+            st.markdown("**Amount per person**")
+            st.dataframe(people, hide_index=True, use_container_width=True, column_config=money)
         if st.button(f"Delete {month} from history"):
             bill_store.delete_month(month)
             st.rerun()
@@ -238,7 +250,8 @@ def history_page():
             st.caption(f"Latest month vs previous: {change:+.2f}  |  average ${totals['Total'].mean():.2f}"
                        f"  |  min ${totals['Total'].min():.2f}  |  max ${totals['Total'].max():.2f}")
             if st.checkbox("Show per line trend"):
-                st.line_chart(bill_store.per_line_history())
+                st.line_chart(bill_store.per_line_history(
+                    label=lambda phone, last4: pii.show(phone, names, last4)))
 
     st.divider()
     st.markdown("**Backup / restore**")
@@ -266,13 +279,13 @@ if __name__ == "__main__":
     st.sidebar.caption(f"👤 Author: **{APP_AUTHOR}**  \n"
                        f"🏷️ Version **{APP_VERSION}** · {APP_RELEASE}")
     account_sidebar(role)
-    if not is_guest:
-        page = st.sidebar.radio("View", ["Analyze new bill", "Bill history"])
-        if page == "Bill history":
-            history_page()
-            st.stop()
-    st.session_state[CHAT_PARTS] = {}   # rebuilt below from what this run shows
+    page = "Analyze new bill" if is_guest else st.sidebar.radio(
+        "View", ["Analyze new bill", "Bill history"])
     billing_config = billing_config_sidebar(use_secrets=not is_guest)
+    if page == "Bill history":
+        history_page(billing_config)
+        st.stop()
+    st.session_state[CHAT_PARTS] = {}   # rebuilt below from what this run shows
     provider, model, api_key, max_attempts = llm_sidebar(is_guest)
 
     st.write("Upload the T-mobile bill file; an LLM agent extracts the per line charges.")
